@@ -377,6 +377,8 @@
     .combo-right > header{position:sticky; top:0}
   }
 
+  @media (hover:none){ .kbhint{display:none} }
+
   @media (prefers-reduced-motion: reduce){
     *, *::before, *::after{animation:none!important; transition:none!important}
   }
@@ -490,6 +492,7 @@
       <div class="csub" id="csub">준비됨 · 계획 46분</div>
       <div class="track" id="track"><div class="fill" id="fill"></div></div>
       <div class="btns" id="controls"></div>
+      <div class="hint kbhint" style="margin-top:10px">스페이스바 = 정지 / 계속</div>
     </section>
 
     <section class="setup" id="setupCard">
@@ -499,12 +502,6 @@
         <div class="chips" id="loadChips">
           <div class="chip" data-load="high">고부하 <span class="faint">문제풀이·Anki·능동적 작성</span></div>
           <div class="chip" data-load="low">저부하 <span class="faint">강의·큐작성</span></div>
-        </div></div>
-      <div class="field"><div class="label">시작 컨디션 <span class="opt">선택</span></div>
-        <div class="chips" id="condChips">
-          <div class="chip sm" data-cond="good">좋음</div>
-          <div class="chip sm" data-cond="ok">보통</div>
-          <div class="chip sm" data-cond="bad">나쁨</div>
         </div></div>
       <div class="field"><div class="label">계획 시간</div>
         <div class="step"><button id="minDown">−</button><input class="val" id="minVal" type="number" inputmode="numeric" min="1" max="600" value="46"><span class="unit">분</span><button id="minUp">+</button></div></div>
@@ -555,6 +552,16 @@
         <div class="chip" data-dt="rest">휴식 계획일</div>
         <div class="chip red" data-dt="crash">공부 시도했으나 crash</div>
       </div>
+    </section>
+
+    <section>
+      <p class="eyebrow">시작 컨디션 <span class="sub">· 다음 세션에 적용</span></p>
+      <div class="chips" id="condChips">
+        <div class="chip sm" data-cond="good">좋음</div>
+        <div class="chip sm" data-cond="ok">보통</div>
+        <div class="chip sm" data-cond="bad">나쁨</div>
+      </div>
+      <div class="hint" style="margin-top:8px">여기서 골라두면 다음에 시작하는 세션에 기록돼요. 다시 누르면 해제.</div>
     </section>
 
     <section>
@@ -1935,6 +1942,29 @@ function stopWatch(){if(syncTimer){clearInterval(syncTimer);syncTimer=null;}if(p
 document.addEventListener("visibilitychange",()=>{if(sbUser)syncNow();});
 window.addEventListener("pagehide",()=>{if(sbUser)syncNow();});
 /* ===================== /클라우드 동기화 ===================== */
+
+/* ===== 스페이스바: 정지/계속 ===== */
+function isTypingTarget(el){
+  if(!el) return false;
+  const t=el.tagName;
+  return t==="INPUT"||t==="TEXTAREA"||t==="SELECT"||el.isContentEditable;
+}
+function spaceBlocked(e){
+  return e.ctrlKey||e.metaKey||e.altKey||isTypingTarget(e.target)
+    ||$("#endScrim").classList.contains("open")||$("#editScrim").classList.contains("open");
+}
+document.addEventListener("keydown",e=>{
+  if(e.code!=="Space"||spaceBlocked(e)) return;
+  e.preventDefault();            // 페이지 스크롤, 포커스된 버튼 눌림 막기
+  if(e.repeat) return;           // 꾹 누를 때 연타 방지
+  const onRest=$("#v-rest").classList.contains("active");
+  if(onRest&&rest.running){ rest.paused?resumeRest():pauseRest(); return; }
+  if(S.running){ S.running.paused?resumeTimer():pauseTimer(); return; }
+  if(rest.running){ rest.paused?resumeRest():pauseRest(); }
+});
+document.addEventListener("keyup",e=>{   // Firefox에서 버튼이 눌리는 것까지 막기
+  if(e.code==="Space"&&!spaceBlocked(e)) e.preventDefault();
+});
 
 loadSaved();applyTheme();
 $("#autostatus").className="status "+(AUTOSAVE?"on":"off");
