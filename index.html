@@ -651,7 +651,7 @@
 
     <section>
       <p class="eyebrow">설정</p>
-      <div class="field"><div class="label">하루 시작 기준 시각 <span class="opt">이 시각 전은 전날로</span></div>
+      <div class="field"><div class="label">하루 시작 기준 시각 <span class="opt" id="dsRule"></span></div>
         <div class="step"><button id="dsDown">−</button><span class="val" id="dsVal">04:00</span><button id="dsUp">+</button></div></div>
       <div class="divider"></div>
       <div class="field"><div class="label">과목 관리</div>
@@ -699,6 +699,8 @@
   <div class="sheet">
     <h2>세션 수정</h2>
     <div class="elapsed" id="editMeta"></div>
+    <div class="field"><div class="label">기록할 날짜 <span class="opt">총량·그래프에 들어가는 날 · 시각은 그대로</span></div>
+      <div class="chips" id="edDay"></div></div>
     <div class="field"><div class="label">시각 <span class="opt">시작 ~ 종료</span></div>
       <div class="subgrid"><input type="time" class="tin" id="edStart"><span class="muted" style="align-self:center">~</span><input type="time" class="tin" id="edEnd"></div>
       <div class="hint" style="margin-top:6px">시작·종료를 바꾸면 정지 시간은 그대로, 집중 시간이 바뀌어요.</div></div>
@@ -938,7 +940,7 @@ function adoptFromDisk(){if(!AUTOSAVE)return;if(checkWiped())return;try{
 }catch(e){}}
 function afterExternalChange(){
   try{
-    applyTheme();renderAll();
+    applyTheme();renderAll();if(window.todoSync)window.todoSync.refreshDay();
     if(S.running){if(!S.running.paused)runTick();}
     if($("#endScrim").classList.contains("open")&&endTargetGone())closeEnd();
   }catch(e){}
@@ -978,7 +980,21 @@ const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll
 const pad=n=>String(n).padStart(2,"0");
 function ymd(d){return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());}
 function parseYmd(s){const[y,m,d]=s.split("-").map(Number);return new Date(y,m-1,d);}
-function logicalDate(ms){const d=new Date(ms);if(d.getHours()<S.settings.dayStartHour)d.setDate(d.getDate()-1);return ymd(d);}
+/* 하루 경계 설정(dayStartHour, 0~23)을 읽는 법
+     0      → 자정에 날짜가 바뀜
+     1~12   → 그 시각 전은 전날   (04 = 새벽 4시 전까지는 어제)
+     13~23  → 그 시각부터는 다음날 (22 = 밤 10시부터는 내일)
+   dayOffset = 시계 시각 H의 기록이 달력 날짜에서 며칠 밀리는지: -1 전날, 0 그대로, +1 다음날 */
+function dayOffset(H,h){if(h>12)return H>=h?1:0;return H<h?-1:0;}
+function dayRuleText(h){return h===0?"자정에 날짜가 바뀜":h>12?"이 시각부터는 다음날로":"이 시각 전은 전날로";}
+function logicalDate(ms){const d=new Date(ms);d.setDate(d.getDate()+dayOffset(d.getHours(),S.settings.dayStartHour));return ymd(d);}
+// 세션이 기록되는 날: 직접 옮긴 날(dayOverride)이 있으면 그 날, 없으면 시작 시각으로 계산
+function sessionDay(s){return s.dayOverride||logicalDate(s.start);}
+function shiftYmd(d,n){const x=parseYmd(d);x.setDate(x.getDate()+n);return ymd(x);}
+function dayLabel(d){const x=parseYmd(d);return `${x.getMonth()+1}/${x.getDate()} (${WD[x.getDay()]})`;}
+// 카페인 시각 "HH:MM"을 하루 안의 순서(분)로. 하루가 22시에 시작하면 22:30이 맨 앞
+function dayOrder(t){const[H,M]=String(t||"").split(":").map(Number);if(!Number.isFinite(H))return -1;
+  return ((H-S.settings.dayStartHour+24)%24)*60+(M||0);}
 function clockOf(ms){const d=new Date(ms);return pad(d.getHours())+":"+pad(d.getMinutes());}
 function fmtMMSS(ms){let s=Math.max(0,Math.round(ms/1000));return{m:Math.floor(s/60),s:s%60};}
 function fmtHM(min){const h=Math.floor(min/60);return h+":"+pad(min%60);}
@@ -1103,7 +1119,7 @@ function renderRest(){
 }
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
 function sortedSessions(){return S.sessions.slice().sort((a,b)=>a.start-b.start);}
-function sessionsOn(d){return sortedSessions().filter(s=>logicalDate(s.start)===d);}
+function sessionsOn(d){return sortedSessions().filter(s=>sessionDay(s)===d);}
 function highMinOn(d){return sessionsOn(d).filter(s=>s.load==="high").reduce((t,s)=>t+s.actual,0);}
 function lowMinOn(d){return sessionsOn(d).filter(s=>s.load==="low").reduce((t,s)=>t+s.actual,0);}
 function dayMeta(d){return S.days[d]||{dayType:null,sleep:null,sleepHours:null,caffeine:[]};}
@@ -1255,10 +1271,11 @@ function discardRunning(){
 let editId=null, editSel={};
 function openEdit(id){
   const s=S.sessions.find(x=>x.id===id);if(!s)return;editId=id;
-  editSel={load:s.load, cond:s.cond, reason:s.reason, heat:s.heat, onset:s.onset, quality:s.quality, subject:s.subject};
-  $("#editMeta").textContent=logicalDate(s.start)+(s.legacy?" · 레거시(가져온 기록)":"")+(s.pauses?` · 정지 ${s.pauses}회`:"");
+  editSel={load:s.load, cond:s.cond, reason:s.reason, heat:s.heat, onset:s.onset, quality:s.quality, subject:s.subject, day:s.dayOverride||null, dayDirty:false};
+  $("#editMeta").textContent=sessionDay(s)+(s.legacy?" · 레거시(가져온 기록)":"")+(s.pauses?` · 정지 ${s.pauses}회`:"");
   $("#edStart").value=clockOf(s.start);$("#edEnd").value=clockOf(s.end);
   editT={s, st:s.start, en:s.end, adj:pauseAdjOf(s)};
+  renderEdDay();
   $("#edFocus").value=s.actual;edRefresh(false);
   const sc=$("#edSubj");sc.innerHTML="";
   const subs=S.settings.subjects.concat((s.subject==null||S.settings.subjects.includes(s.subject))?[]:[s.subject]);
@@ -1282,6 +1299,13 @@ function reflectEdit(){
   $$("#edOnset .chip").forEach(c=>c.classList.toggle("on",+c.dataset.on===editSel.onset));
 }
 function closeEdit(){$("#editScrim").classList.remove("open");editId=null;}
+// 날짜 칩: 시각으로 정해지는 날(자동)과 그 앞뒤 하루. 이미 더 먼 날로 옮겨져 있으면 그 날도 보여줌
+function renderEdDay(){
+  const auto=logicalDate(editT.st), picked=editSel.day;
+  const list=[...new Set([shiftYmd(auto,-1),auto,shiftYmd(auto,1),...(picked?[picked]:[])])].sort();
+  $("#edDay").innerHTML=`<div class="chip sm${picked==null?" on":""}" data-day="auto">자동 · ${dayLabel(auto)}</div>`+
+    list.map(d=>`<div class="chip sm${d===picked?" on":""}" data-day="${esc(d)}">${dayLabel(d)}${d===picked?' <span class="faint">고정</span>':""}</div>`).join("");
+}
 /* 수정창의 시간 계산. 규칙 두 개:
    - 시작·종료를 바꾸면 → 정지 시간은 그대로, 집중 시간이 바뀜
    - 집중 시간을 바꾸면 → 시작·종료는 그대로, 정지 시간이 바뀜 (정지 구간에 없는 차이는 '시각 모름' 정지) */
@@ -1291,7 +1315,8 @@ function edParse(){
   function mk(v,orig){
     if(!v||v===clockOf(orig))return orig;   // 안 바꾼 칸은 원래 시각(초까지) 그대로
     const[H,M]=v.split(":").map(Number);if(!Number.isFinite(H)||!Number.isFinite(M))return orig;
-    const d=new Date(base);d.setHours(H,M,0,0);if(H<S.settings.dayStartHour)d.setDate(d.getDate()+1);return d.getTime();}
+    // base는 '하루 경계로 계산한 날' → 실제 달력 날짜로 되돌림
+    const d=new Date(base);d.setHours(H,M,0,0);d.setDate(d.getDate()-dayOffset(H,S.settings.dayStartHour));return d.getTime();}
   const st=mk($("#edStart").value,s.start);let en=mk($("#edEnd").value,s.end);
   if(en<st)en+=86400000;
   return {st,en};
@@ -1306,7 +1331,7 @@ function edRefresh(updateFocus){
   else t=`정지 ${pz.tm}분 · ${pz.ranges}`+(am>0?` + 시각 모름 ${am}분`:am<0?` (이 중 ${-am}분은 집중으로 수정)`:"");
   $("#edPause").textContent=t;
 }
-function edTimesChanged(){const t=edParse();editT.st=t.st;editT.en=t.en;edRefresh(true);}
+function edTimesChanged(){const t=edParse();editT.st=t.st;editT.en=t.en;edRefresh(true);renderEdDay();}
 function edFocusChanged(){
   const n=parseInt($("#edFocus").value,10);if(!Number.isFinite(n))return;
   const f=Math.max(1,Math.min(edFocusMax(),n));
@@ -1315,6 +1340,7 @@ function edFocusChanged(){
 }
 function commitEdit(){
   const s=S.sessions.find(x=>x.id===editId);if(!s||!editT)return;
+  const dayBefore=sessionDay(s);
   {const t=edParse();if(t.st!==editT.st||t.en!==editT.en){editT.st=t.st;editT.en=t.en;}}
   {const n=parseInt($("#edFocus").value,10);if(Number.isFinite(n)&&n!==focusMinFor(editT.st,editT.en,s.pauseList,editT.adj))edFocusChanged();}
   s.start=editT.st;s.end=editT.en;s.pauseAdjMs=editT.adj;
@@ -1325,7 +1351,11 @@ function commitEdit(){
   s.quality=editSel.quality;
   s.dips=$("#edDip").value.split(/[ ,;]+/).map(x=>parseInt(x,10)).filter(n=>Number.isFinite(n)&&n>0);
   s.note=$("#edNote").value.trim()||null;
-  save();closeEdit();renderAll();toast("수정됨");
+  // 자동과 고정 날짜는 별도 선택. 메모만 수정해도 기존 고정값을 유지한다.
+  // 편집 도중 다른 기기가 날짜를 변경했다면, 날짜를 직접 선택한 경우에만 덮어쓴다.
+  if(editSel.dayDirty){if(editSel.day==null)delete s.dayOverride;else s.dayOverride=editSel.day;}
+  const dayAfter=sessionDay(s);
+  save();closeEdit();renderAll();toast(dayAfter===dayBefore?"수정됨":dayLabel(dayAfter)+" 기록으로 옮겼어요");
 }
 function deleteEdit(){const s=S.sessions.find(x=>x.id===editId);if(!s)return;
   if(!confirm(`이 세션을 삭제할까요?\n${subjLabel(s.subject)} · ${clockOf(s.start)} · ${s.actual}분`))return;
@@ -1382,6 +1412,7 @@ function srow(s){
   {const dv=dipList(s); if(dv.length)l2.push("딥"+dv.join(",")+"분");}
   const pz=pauseInfo(s);
   if(pz.short)l2.push(pz.short);
+  if(s.dayOverride)l2.push("날짜 옮김");
   if(s.note)l2.push("📝"+s.note);
   // 정지 구간이 기록돼 있으면 한 줄 더: 언제, 얼마나
   const pzLine=pz.list.length?`⏸ ${pz.ranges}${pz.adjTxt?" "+pz.adjTxt:""}`:"";
@@ -1398,7 +1429,13 @@ function srow(s){
 let weekOffset=0, histDay=null;   // histDay: 기록 탭에서 고른 날
 function mondayOf(date){const d=parseYmd(date);const off=(d.getDay()+6)%7;d.setDate(d.getDate()-off);return d;}
 function renderHistory(){renderChart();renderReasons();renderHeat();}
+// 앞으로 넘길 수 있는 주 수. 보통 0(이번 주까지), 세션을 다음 주 날짜로 옮겼으면(일→월) 그 주까지
+function maxWeekOffset(){
+  const cur=mondayOf(todayLogical()).getTime();
+  return S.sessions.reduce((m,s)=>Math.max(m,Math.round((mondayOf(sessionDay(s)).getTime()-cur)/(7*864e5))),0);
+}
 function renderChart(){
+  const maxOff=maxWeekOffset();if(weekOffset>maxOff)weekOffset=maxOff;
   const mon=mondayOf(todayLogical());mon.setDate(mon.getDate()+weekOffset*7);
   const days=[];for(let i=0;i<7;i++){const d=new Date(mon);d.setDate(mon.getDate()+i);days.push(ymd(d));}
   const vals=days.map(highMinOn);
@@ -1406,9 +1443,9 @@ function renderChart(){
   const today=todayLogical();
   // 고른 날이 이 주에 없으면: 이번 주면 오늘, 아니면 그 주에서 세션이 있는 마지막 날(없으면 월요일)
   if(!days.includes(histDay))histDay=days.includes(today)?today:([...days].reverse().find(d=>sessionsOn(d).length)||days[0]);
-  const label=weekOffset===0?"이번 주":weekOffset===-1?"지난 주":`${-weekOffset}주 전`;
+  const label=weekOffset===0?"이번 주":weekOffset===-1?"지난 주":weekOffset===1?"다음 주":weekOffset<0?`${-weekOffset}주 전`:`${weekOffset}주 뒤`;
   $("#wkLabel").textContent=label+` (${mon.getMonth()+1}/${mon.getDate()}~)`;
-  $("#wkNext").disabled=weekOffset>=0;
+  $("#wkNext").disabled=weekOffset>=maxOff;
   $("#chart").innerHTML=days.map((d,i)=>{
     const v=vals[i], eff=effType(d), h=Math.round(v/max*100);
     const sc=sessionsOn(d).filter(s=>s.load==="high").length;
@@ -1469,21 +1506,22 @@ function renderHeat(){
 function buildText(){
   const st=S.settings, L=[];
   L.push("[공부 세션 기록]");
-  L.push(`규칙: 하루경계=${pad(st.dayStartHour)}:00 이전은 전날 / 고부하만 총량, 저부하(강의·큐작성) 제외`);
+  L.push(`규칙: 하루경계=${pad(st.dayStartHour)}:00 (${dayRuleText(st.dayStartHour)}) / 고부하만 총량, 저부하(강의·큐작성) 제외`);
   L.push("사유: 완료=정상, 중단(과열/비과열)=중단. 딥=세션 중 집중 급락 시점(분). 컨디션=시작 에너지.");
   L.push("수면=질+시간(h). 카페인=하루 총mg(시각:mg 목록). 카페인/수면도 하루경계 기준.");
   L.push("");
-  const by={};sortedSessions().forEach(s=>{const d=logicalDate(s.start);(by[d]=by[d]||[]).push(s);});
+  const by={};sortedSessions().forEach(s=>{const d=sessionDay(s);(by[d]=by[d]||[]).push(s);});
   Object.keys(S.days).forEach(d=>{if(!by[d])by[d]=[];});
   Object.keys(by).sort().forEach(d=>{
     const m=dayMeta(d), eff=effType(d);
-    const caf=(m.caffeine||[]).slice().sort((a,b)=>(a.t||"").localeCompare(b.t||""));
+    const caf=(m.caffeine||[]).slice().sort((a,b)=>dayOrder(a.t)-dayOrder(b.t));
     const cafSum=caf.length?` · 카페인 ${caffTotal(d)}mg(${caf.map(c=>c.t+":"+c.mg).join(", ")})`:"";
     const slh=m.sleepHours!=null?` ${m.sleepHours}h`:"";
     L.push(`=== ${d} (${WD[parseYmd(d).getDay()]}) · ${eff?DAYTYPE[eff]:"미분류"}${m.sleep?" · 수면:"+SLEEP[m.sleep]+slh:(m.sleepHours!=null?" · 수면:"+m.sleepHours+"h":"")}${cafSum} ===`);
     L.push(`고부하 ${highMinOn(d)}분(${by[d].filter(s=>s.load==="high").length}) / 저부하 ${lowMinOn(d)}분(${by[d].filter(s=>s.load==="low").length})`);
     by[d].forEach(s=>{
       let p=[`${clockOf(s.start)}~${clockOf(s.end)}`,subjLabel(s.subject),`[${LOAD[s.load]}]`,`${s.actual}분`];
+      if(s.dayOverride)p.push("(날짜 옮김)");
       if(s.legacy)p.push("(레거시)");
       else{
         let r=REASONS[s.reason]||"사유 없음";
@@ -1508,9 +1546,9 @@ function cc(v){if(v==null)return"";const s=String(v);return /[",\n]/.test(s)?'"'
 function buildCSV(){
   const head=["logical_date","weekday","day_type","sleep","sleep_hours","caffeine_mg","caffeine_detail","start","end","subject","load","planned_min","actual_min","reason","heat","overheat_onset_min","dip_min","quality","start_condition","pauses","gap_from_prev_min","note","legacy","paused_min","pause_ranges"];
   const rows=[head.join(",")], prevEnd={};
-  function cafOf(d){const c=(dayMeta(d).caffeine||[]).slice().sort((a,b)=>(a.t||"").localeCompare(b.t||""));return {sum:caffTotal(d),detail:c.map(x=>x.t+":"+x.mg).join(";")};}
+  function cafOf(d){const c=(dayMeta(d).caffeine||[]).slice().sort((a,b)=>dayOrder(a.t)-dayOrder(b.t));return {sum:caffTotal(d),detail:c.map(x=>x.t+":"+x.mg).join(";")};}
   sortedSessions().forEach(s=>{
-    const d=logicalDate(s.start), m=dayMeta(d), cf=cafOf(d);
+    const d=sessionDay(s), m=dayMeta(d), cf=cafOf(d);
     let gap="";if(prevEnd[d]!==undefined)gap=Math.round((s.start-prevEnd[d])/60000);prevEnd[d]=s.end;
     rows.push([d,WD[parseYmd(d).getDay()],effType(d)||"",m.sleep||"",m.sleepHours!=null?m.sleepHours:"",cf.sum||"",cf.detail,clockOf(s.start),clockOf(s.end),s.subject,
       s.load,s.planned,s.actual,s.reason||"",s.heat||"",s.onset||"",dipList(s).join(";"),s.quality||"",s.cond||"",
@@ -1547,6 +1585,7 @@ function renderSelectors(){
 }
 function renderSettings(){
   $("#dsVal").textContent=pad(S.settings.dayStartHour)+":00";
+  $("#dsRule").textContent=dayRuleText(S.settings.dayStartHour);
   {const rv=$("#restVal");if(rv&&document.activeElement!==rv)rv.value=(S.settings.restMinutes||10);}
   $("#saveHint").innerHTML=(AUTOSAVE
     ?"자동저장 켜짐 — 이 브라우저/파일에 저장됩니다. 가끔 백업을 받아두면 더 안전해요."
@@ -1569,7 +1608,7 @@ function renderLife(){
   renderCaffeine();
 }
 function renderCaffeine(){
-  const d=todayLogical(), list=(dayMeta(d).caffeine||[]).slice().sort((a,b)=>(a.t||"").localeCompare(b.t||""));
+  const d=todayLogical(), list=(dayMeta(d).caffeine||[]).slice().sort((a,b)=>dayOrder(a.t)-dayOrder(b.t));
   $("#cafTotal").textContent=caffTotal(d);
   const box=$("#cafList"); if(!box)return;
   if(!list.length){box.innerHTML='<div class="empty">오늘 기록 없음</div>';return;}
@@ -1660,6 +1699,7 @@ function wire(){
     else{$("#cancelEnd").dataset.armed="1";$("#discardHint").innerHTML="취소하면 이 세션은 <b>저장되지 않습니다</b>. 한 번 더 누르면 폐기.";
       setTimeout(()=>{$("#cancelEnd").dataset.armed="";$("#discardHint").innerHTML="";},3000);}};
 
+  $("#edDay").onclick=e=>{const c=e.target.closest(".chip");if(!c)return;editSel.day=c.dataset.day==="auto"?null:c.dataset.day;editSel.dayDirty=true;renderEdDay();};
   $$("#edLoad .chip").forEach(c=>c.onclick=()=>{editSel.load=c.dataset.load;reflectEdit();});
   $$("#edCond .chip").forEach(c=>c.onclick=()=>{editSel.cond=editSel.cond===c.dataset.cond?null:c.dataset.cond;reflectEdit();});
   $$("#edReason .chip").forEach(c=>c.onclick=()=>{editSel.reason=editSel.reason===c.dataset.r?null:c.dataset.r;if(editSel.reason!=="cut"){editSel.heat=null;editSel.onset=null;}reflectEdit();});
@@ -1712,8 +1752,9 @@ function wire(){
     }catch(e){ toast("복원 중 오류가 났어요"); }
   };
 
-  $("#dsDown").onclick=()=>{S.settings.dayStartHour=(S.settings.dayStartHour+23)%24;save();renderSettings();renderAll();};
-  $("#dsUp").onclick=()=>{S.settings.dayStartHour=(S.settings.dayStartHour+1)%24;save();renderSettings();renderAll();};
+  function changeBoundary(delta){S.settings.dayStartHour=(S.settings.dayStartHour+delta+24)%24;save();renderAll();if(window.todoSync)window.todoSync.refreshDay();}
+  $("#dsDown").onclick=()=>changeBoundary(-1);
+  $("#dsUp").onclick=()=>changeBoundary(1);
   $("#addSubj").onclick=()=>{const v=$("#newSubj").value.trim();if(!v)return;if(S.settings.subjects.includes(v)){toast("이미 있어요");return;}
     S.settings.subjects.push(v);if(!S.sel.subject)S.sel.subject=v;$("#newSubj").value="";save();renderSubjectChips();toast("추가됨");};
   $("#newSubj").addEventListener("keydown",e=>{if(e.key==="Enter")$("#addSubj").click();});
@@ -1722,7 +1763,7 @@ function wire(){
     const th=S.theme;S=defaultState();S.theme=th;save();applyTheme();renderAll();switchView("session");toast("초기화됨");};
 
   $("#wkPrev").onclick=()=>{weekOffset--;renderChart();};
-  $("#wkNext").onclick=()=>{if(weekOffset<0){weekOffset++;renderChart();}};
+  $("#wkNext").onclick=()=>{if(weekOffset<maxWeekOffset()){weekOffset++;renderChart();}};
 
   function setRest(v){S.settings.restMinutes=Math.max(1,Math.min(600,v));save();$("#restVal").value=S.settings.restMinutes;if(!rest.running)renderRest();}
   $("#restDown").onclick=()=>setRest(restPlanned()-1);
@@ -1807,11 +1848,12 @@ function applyContentLocally(c,localBefore){
 // 투두 표는 칸 위치가 요일이라, 서로 다른 주 기준인 것끼리 합치면 엉뚱한 칸끼리 섞인다 → 먼저 오늘 기준 주로 맞춤
 function rollTodo(c){
   if(!c||!window.todoSync||!window.todoSync.roll)return c;
-  c.todo.exercise=window.todoSync.roll(c.todo.exercise);
-  c.todo.study=window.todoSync.roll(c.todo.study);
+  const h=c.tracker.settings.dayStartHour??0;
+  c.todo.exercise=window.todoSync.roll(c.todo.exercise,"exercise",h);
+  c.todo.study=window.todoSync.roll(c.todo.study,"study",h);
   return c;
 }
-function flushLocal(){save();if(window.todoSync)window.todoSync.flush();}
+function flushLocal(){save();if(window.todoSync){window.todoSync.refreshDay();window.todoSync.flush();}}
 function newStamp(){const iso=new Date().toISOString();return iso.slice(0,-1)+String(Math.floor(Math.random()*1000)).padStart(3,"0")+"Z";}
 function markSynced(merged){
   try{localStorage.setItem(SYNC_BASE_KEY,JSON.stringify(merged));}catch(e){}
@@ -1839,6 +1881,12 @@ async function syncNow(){
       if(!cloud)merged=local;
       else if(base)merged=merge3(base,local,cloud);
       else merged=merge3(defaultContent(),cloud,local);   // 이 기기 첫 연결: 양쪽에서 바꾼 것 다 살리고, 같은 칸이 겹치면 클라우드 것
+      // 배열의 위치가 아닌 달력 날짜를 기준으로 투두를 합친 뒤, 최종 경계로 화면을 구성한다.
+      if(window.todoSync&&cloud){
+        const b=base||defaultContent(), m=base?local:cloud, t=base?cloud:local;
+        const h=merged.tracker.settings.dayStartHour??0;
+        for(const key of ["exercise","study"])merged.todo[key]=window.todoSync.merge(b.todo[key],m.todo[key],t.todo[key],key,h);
+      }
       merged=JSON.parse(JSON.stringify(merged));
       // 진행 중 세션은 칸별로 섞지 않고 규칙대로 하나를 정함 (종료 이김 / 같은 세션은 버튼 기록 합침 / 다른 세션은 나중 것)
       if(cloud)resolveRunning(merged.tracker,local.tracker.running,cloud.tracker.running);
@@ -1846,8 +1894,9 @@ async function syncNow(){
       if(cloud&&sameVal(merged,cloud)){markSynced(merged);return true;}
       const row={data:Object.assign({format:"study-hub-backup",version:1,savedAt:new Date().toISOString()},merged),updated_at:newStamp()};
       let res;
-      if(!data||attempt===4){
-        res=await sb.from("user_state").upsert(Object.assign({user_id:sbUser.id},row));
+      if(!data){
+        res=await sb.from("user_state").insert(Object.assign({user_id:sbUser.id},row));
+        if(res.error&&res.error.code==="23505")continue;
       }else{
         res=await sb.from("user_state").update(row).eq("user_id",sbUser.id).eq("updated_at",data.updated_at).select("user_id");
         if(!res.error&&(!res.data||!res.data.length))continue;   // 그 사이 다른 기기가 먼저 올림 → 다시
@@ -1856,7 +1905,7 @@ async function syncNow(){
       if(checkWiped())return false;
       markSynced(merged);return true;
     }
-    return false;
+    setSyncStatus("동기화 충돌 — 다음 동기화에서 다시 시도해요");return false;
   }catch(e){setSyncStatus("동기화 오류");return false;}
   finally{syncBusy=false;if(syncQueued){syncQueued=false;setTimeout(syncNow,200);}}
 }
@@ -2053,7 +2102,7 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
   function logicalNow(){
     const now = new Date();
     const d = new Date(now);
-    if(now.getHours() < todoDayStartHour()) d.setDate(d.getDate() - 1);
+    d.setDate(d.getDate() + dayOffset(now.getHours(), todoDayStartHour()));
     d.setHours(12, 0, 0, 0);
     return d;
   }
@@ -2063,40 +2112,69 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
   function mondayOfNow(){ const d = logicalNow(); d.setDate(d.getDate() - todoTodayDow()); return ymdOf(d); }
   let TODAY_COL = WEEK_LEN + todoTodayDow();
 
-  // ── 주 자동 넘김 ──
-  // 저장할 때 "이번주 칸이 몇 월 며칠 월요일부터의 주인지(weekStart)"를 같이 적어 둔다.
-  // 열 때, 그리고 켜 둔 채로 날짜가 바뀔 때 오늘이 속한 주와 비교해서 지난 만큼 칸을 옮긴다.
-  //   1주 지남: 이번주 → 지난주 자리로, 이번주는 비움 (예전 '한 주가 끝나면 누르기'와 같은 동작)
-  //   2주 이상 지남: 둘 다 비움 (그 사이 기록이 없으니까)
-  // weekStart가 없는 예전 저장본: 이번주 칸 중 '오늘보다 뒤 요일'에 기록이 있으면 지난주 것으로 보고 1주 넘긴다.
-  function rollSaved(p){
-    if(!p || !Array.isArray(p.items) || !p.grid) return p;
-    const out = JSON.parse(JSON.stringify(p));
-    const cur = mondayOfNow();
-    let ws = typeof out.weekStart === "string" ? out.weekStart : null;
-    if(!ws){
-      const today = todoTodayDow();
-      const future = out.items.some((ex) => {
-        const a = out.grid[ex.key]; if(!Array.isArray(a)) return false;
-        for(let d = today + 1; d < WEEK_LEN; d++) if(Number(a[WEEK_LEN + d]) > 0) return true;
-        return false;
-      });
-      const prev = dateOf(cur); prev.setDate(prev.getDate() - 7);
-      ws = future ? ymdOf(prev) : cur;
-    }
-    const weeks = Math.round((dateOf(cur) - dateOf(ws)) / (7 * 864e5));
-    if(weeks < 0) return p;          // 기기 시계가 뒤로 간 경우: 건드리지 않음
-    out.weekStart = cur;
-    if(weeks === 0) return out;
-    Object.keys(out.grid).forEach((k) => {
-      const a = out.grid[k]; if(!Array.isArray(a)) return;
-      for(let d = 0; d < WEEK_LEN; d++){ a[d] = weeks === 1 ? (a[d + WEEK_LEN] || 0) : 0; a[d + WEEK_LEN] = 0; }
-    });
-    if(Array.isArray(out.rest)) for(let d = 0; d < WEEK_LEN; d++){ out.rest[d] = weeks === 1 ? !!out.rest[d + WEEK_LEN] : false; out.rest[d + WEEK_LEN] = false; }
-    return out;
+  // 저장은 날짜 키, 화면은 기존 14칸. 경계를 앞뒤로 바꿔도 날짜가 바뀌지 않는다.
+  // 실제 달력의 이번 주를 기준으로 지난 2주 + 이번 주 + 다음 주만 보존한다.
+  // 논리 주가 앞/뒤로 1주 이동할 수 있으므로 보이지 않는 완충 주도 보존한다.
+  function mondayForHour(h){
+    const d=new Date(); d.setDate(d.getDate()+dayOffset(d.getHours(),h));
+    d.setDate(d.getDate()-(d.getDay()+6)%7); return ymdOf(d);
   }
-  function weekRange(offsetWeeks){
-    const a = dateOf(mondayOfNow()); a.setDate(a.getDate() + offsetWeeks * 7);
+  function validYmd(d){return typeof d==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&ymdOf(dateOf(d))===d;}
+  function inferWeek(p, fallback){
+    if(validYmd(p.weekStart))return p.weekStart;
+    const today=todoTodayDow();
+    const future=(p.items||[]).some(ex=>{
+      const a=p.grid&&p.grid[ex.key];
+      return Array.isArray(a)&&a.slice(WEEK_LEN+today+1).some(v=>Number(v)>0);
+    });
+    return future?shiftYmd(fallback,-7):fallback;
+  }
+  function toDated(p,config,fallback=mondayOfNow()){
+    if(!p)return {items:[],gridDates:{},restDates:{}};
+    const legacy=!Array.isArray(p.items);
+    const items=(legacy?(config?.legacyItems||[]):p.items).map(x=>({key:x.key,label:x.label}));
+    const ws=inferWeek(p,fallback), start=shiftYmd(ws,-7);
+    const gridDates={},restDates={};
+    items.forEach(ex=>{
+      const old=p.gridDates&&p.gridDates[ex.key];
+      const dates={};
+      if(isPlainObj(old))Object.keys(old).forEach(d=>{if(validYmd(d)&&toCount(old[d]))dates[d]=toCount(old[d]);});
+      // 기존 버전과 호환되는 배열은 자기 weekStart 기준으로만 읽는다.
+      const a=p.grid&&p.grid[ex.key];
+      if(Array.isArray(a))for(let i=0;i<Math.min(legacy?7:14,a.length);i++){
+        const d=shiftYmd(start,i+(legacy?7:0)), n=toCount(a[i]);
+        if(n)dates[d]=n;else delete dates[d];
+      }
+      gridDates[ex.key]=dates;
+    });
+    if(isPlainObj(p.restDates))Object.keys(p.restDates).forEach(d=>{if(validYmd(d)&&p.restDates[d])restDates[d]=true;});
+    if(Array.isArray(p.rest))for(let i=0;i<Math.min(legacy?7:14,p.rest.length);i++){
+      const d=shiftYmd(start,i+(legacy?7:0));if(p.rest[i])restDates[d]=true;else delete restDates[d];
+    }
+    return {items,gridDates,restDates};
+  }
+  function projectDated(p,ws=mondayOfNow()){
+    const items=p.items||[], gridDates={}, restDates={}, grid={};
+    const physical=mondayForHour(0), lo=shiftYmd(physical,-14), hi=shiftYmd(physical,13);
+    const start=shiftYmd(ws,-7), dates=Array.from({length:14},(_,i)=>shiftYmd(start,i));
+    const keep=d=>validYmd(d)&&d>=lo&&d<=hi;
+    items.forEach(ex=>{
+      const kept={}, old=(p.gridDates||{})[ex.key]||{};
+      Object.keys(old).forEach(d=>{if(keep(d)&&toCount(old[d]))kept[d]=toCount(old[d]);});
+      gridDates[ex.key]=kept;grid[ex.key]=dates.map(d=>kept[d]||0);
+    });
+    Object.keys(p.restDates||{}).forEach(d=>{if(keep(d)&&p.restDates[d])restDates[d]=true;});
+    return {items,grid,rest:dates.map(d=>!!restDates[d]),weekStart:ws,gridDates,restDates};
+  }
+  function rollSaved(p,config,ws=mondayOfNow(),sourceWeek=ws){
+    if(!p)return p;
+    return projectDated(toDated(p,config,sourceWeek),ws);
+  }
+  function mergeSaved(b,m,t,config,ws=mondayOfNow()){
+    return projectDated(merge3(toDated(b,config),toDated(m,config),toDated(t,config)),ws);
+  }
+  function weekRange(offsetWeeks,weekStart=mondayOfNow()){
+    const a = dateOf(weekStart); a.setDate(a.getDate() + offsetWeeks * 7);
     const b = new Date(a); b.setDate(b.getDate() + 6);
     return `${a.getMonth() + 1}/${a.getDate()}~${b.getMonth() + 1}/${b.getDate()}`;
   }
@@ -2134,7 +2212,7 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
     if (v === false || v === null || v === undefined) return 0;
     const n = Number(v);
     if (!Number.isFinite(n)) return 0;
-    return Math.min(MAX_SESSIONS, Math.max(0, Math.round(n)));
+    return Math.min(20, Math.max(0, Math.round(n))); // 최대 설정 변경은 기존 기록을 자르지 않음
   }
   function uidKey() { return "it" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); }
 
@@ -2161,7 +2239,7 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
     }
     function defaultState() {
       const items = config.defaultItems.map((x) => ({ key: x.key, label: x.label }));
-      return { items, grid: blankGridFor(items), rest: new Array(NUM_DAYS).fill(false), weekStart: mondayOfNow() };
+      return { items, grid: blankGridFor(items), rest: new Array(NUM_DAYS).fill(false), weekStart: mondayOfNow(), gridDates:{}, restDates:{} };
     }
 
     let state = defaultState();
@@ -2173,7 +2251,7 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
     function markDisk(raw) { lastDiskRaw = raw; diskBase = JSON.parse(raw); }
     function readDisk() { try { return localStorage.getItem(storageKey); } catch (e) { return null; } }
     function mergeFromDisk(disk) {
-      state = fromSaved(merge3(rollSaved(diskBase), rollSaved(JSON.parse(JSON.stringify(state))), rollSaved(JSON.parse(disk))));
+      state = mergeSaved(diskBase,state,JSON.parse(disk),config);
     }
     function writeNow() {
       clearTimeout(saveTimer); saveTimer = null;
@@ -2181,6 +2259,9 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
       try {
         const disk = readDisk();
         if (disk != null && disk !== lastDiskRaw) { mergeFromDisk(disk); setTimeout(render, 0); }
+        const rolled=rollSaved(state,config);
+        if(rolled.weekStart!==state.weekStart){state=rolled;setTimeout(()=>{checkNewDay();render();},0);}
+        else {state.gridDates=rolled.gridDates;state.restDates=rolled.restDates;}
         const out = JSON.stringify(state);
         if (out !== disk) localStorage.setItem(storageKey, out);
         markDisk(out);
@@ -2200,6 +2281,7 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
           setTimeout(reloadFromDisk, 1500); return;   // 이름 입력 중이면 끝난 뒤에
         }
         mergeFromDisk(disk); markDisk(disk);
+        if(!sameVal(state,JSON.parse(disk)))scheduleSave();
         render();
       } catch (e) {}
     }
@@ -2228,8 +2310,8 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
       if (labelRow) {
         labelRow.innerHTML =
           `<th class="wt-corner-th"></th>` +
-          `<th class="wt-weeklabel prev" colspan="${WEEK_LEN}">지난주 ${weekRange(-1)}</th>` +
-          `<th class="wt-weeklabel cur wt-wk-sep" colspan="${WEEK_LEN}">이번주 ${weekRange(0)}</th>` +
+          `<th class="wt-weeklabel prev" colspan="${WEEK_LEN}">지난주 ${weekRange(-1,state.weekStart)}</th>` +
+          `<th class="wt-weeklabel cur wt-wk-sep" colspan="${WEEK_LEN}">이번주 ${weekRange(0,state.weekStart)}</th>` +
           `<th></th>`;
       }
       let html = `<th class="wt-corner-th"></th>`;
@@ -2309,6 +2391,7 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
       if (!confirm(`'${ex.label}' 항목을 삭제할까요? (기록도 함께 지워집니다)`)) return;
       state.items = state.items.filter((x) => x.key !== ex.key);
       delete state.grid[ex.key];
+      delete state.gridDates[ex.key];
       render(); scheduleSave();
     }
     function addRow() {
@@ -2423,9 +2506,13 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
 
     // ── 주 자동 넘김: 지금 상태가 오늘 기준 주와 다르면 옮김. 칸이 실제로 옮겨졌으면 true ──
     function checkNewWeek() {
-      const rolled = fromSaved(rollSaved(state));
-      const shifted = !sameVal(rolled.grid, state.grid) || !sameVal(rolled.rest, state.rest);
-      if (shifted || rolled.weekStart !== state.weekStart) { state = rolled; scheduleSave(); }
+      const rolled = rollSaved(state,config);
+      const shifted = rolled.weekStart !== state.weekStart;
+      if (shifted || !sameVal(rolled.gridDates,state.gridDates) || !sameVal(rolled.restDates,state.restDates)) {
+        if(shifted)state=rolled;
+        else {state.gridDates=rolled.gridDates;state.restDates=rolled.restDates;}
+        scheduleSave();
+      }
       return shifted;
     }
 
@@ -2444,39 +2531,15 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
       resetConfirming = false; resetBtn.textContent = "초기화"; resetBtn.classList.remove("wt-confirming");
     });
 
-    // 저장된 모양 → 화면용 state (예전 형식도 변환)
-    function fromSaved(p) {
-      const st = defaultState();
-      // 신버전: items 포함 (항목을 다 지운 빈 목록도 신버전)
-      if (p && Array.isArray(p.items)) {
-        st.items = p.items.map((x) => ({ key: x.key, label: x.label }));
-        st.grid = blankGridFor(st.items);
-        st.items.forEach((ex) => {
-          const arr = p.grid && p.grid[ex.key];
-          if (Array.isArray(arr)) for (let d = 0; d < NUM_DAYS; d++) st.grid[ex.key][d] = toCount(arr[d]);
-        });
-        st.rest = new Array(NUM_DAYS).fill(false);
-        if (Array.isArray(p.rest)) for (let d = 0; d < Math.min(NUM_DAYS, p.rest.length); d++) st.rest[d] = !!p.rest[d];
-      }
-      // 구버전: items 없음, grid는 기본 키 기준 7칸 → 이번주(뒤7)로 이관
-      else if (p && p.grid) {
-        st.items = config.legacyItems.map((x) => ({ key: x.key, label: x.label }));
-        st.grid = blankGridFor(st.items);
-        st.items.forEach((ex) => {
-          const arr = p.grid[ex.key];
-          if (Array.isArray(arr)) for (let d = 0; d < Math.min(WEEK_LEN, arr.length); d++) st.grid[ex.key][WEEK_LEN + d] = toCount(arr[d]);
-        });
-        st.rest = new Array(NUM_DAYS).fill(false);
-        if (Array.isArray(p.rest)) for (let d = 0; d < Math.min(WEEK_LEN, p.rest.length); d++) st.rest[WEEK_LEN + d] = !!p.rest[d];
-      }
-      st.weekStart = (p && typeof p.weekStart === "string") ? p.weekStart : (p ? null : st.weekStart);
-      return st;
-    }
+    // 이전 7칸/14칸 저장본을 날짜 키로 변환한다.
+    function fromSaved(p) { return rollSaved(p,config)||defaultState(); }
 
     (function load() {
       try {
         const raw = localStorage.getItem(storageKey);
-        if (raw) { state = fromSaved(JSON.parse(raw)); markDisk(raw); shiftedAtLoad = checkNewWeek(); }
+        if (raw) { const p=JSON.parse(raw);state=fromSaved(p);markDisk(raw);
+          shiftedAtLoad=validYmd(p.weekStart)&&p.weekStart!==state.weekStart;
+          if(!sameVal(p,state))scheduleSave(); }
       } catch (e) { /* 첫 사용 */ }
       if (lastDiskRaw == null) diskBase = JSON.parse(JSON.stringify(state));
       render();
@@ -2497,7 +2560,7 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
 
   TRACKERS.forEach(initTracker);
 
-  const WEEK_MSG = "새 주가 시작돼서 이번주 기록을 지난주 칸으로 옮겼어요";
+  const WEEK_MSG = "하루 기준에 맞춰 표시할 주를 변경했어요";
   if (todoApis.some((a) => a.shiftedAtLoad)) setTimeout(() => { if (typeof toast === "function") toast(WEEK_MSG); }, 800);
   // 켜 둔 채로 날짜가 바뀌면: '오늘' 칸 이동, 월요일이 되면 주 넘김
   function checkNewDay() {
@@ -2514,7 +2577,9 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
     flush() { todoApis.forEach((a) => a.flush()); },
     reload() { todoApis.forEach((a) => a.reload()); reloadMaxFromDisk(); },
     resetAll() { MAX_SESSIONS = 4; todoApis.forEach((a) => a.reset()); },
-    roll: rollSaved,
+    refreshDay: checkNewDay,
+    roll(p,key,h) {const config=TRACKERS.find(x=>x.storageKey===(key==="exercise"?"exercise-rotation-grid":"study-rotation-grid"));return rollSaved(p,config,mondayForHour(h));},
+    merge(b,m,t,key,h) {const config=TRACKERS.find(x=>x.storageKey===(key==="exercise"?"exercise-rotation-grid":"study-rotation-grid"));return mergeSaved(b,m,t,config,mondayForHour(h));},
     defaults() {
       const out = {};
       todoApis.forEach((a) => { out[a.storageKey === "exercise-rotation-grid" ? "exercise" : "study"] = a.defaults(); });
