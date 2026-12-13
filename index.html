@@ -317,6 +317,10 @@
   .wt-stamp-btn.is-rest{cursor:default; background:transparent; box-shadow:none}
   .wt-stamp-btn.is-rest .wt-stamp-val{display:none}
   .wt-stamp-btn.is-rest::before{content:""; width:12px; height:2px; border-radius:1px; background:var(--faint); opacity:.7}
+  .wt-stamp-btn[data-myo="true"]:not(.is-rest){background:var(--violet-weak); color:var(--violet); box-shadow:none}
+  .wt-stamp-btn[data-myo="true"]:not([data-n="0"]) .wt-stamp-val{font-size:10.5px}
+  .wt-myo-toggle{background:var(--surface2); color:var(--muted)}
+  .wt-myo-toggle[aria-pressed="true"]{background:var(--violet-weak); color:var(--violet)}
   .wt-stamp-val.wt-pop{animation:wt-pop-in .18s ease-out}
   @keyframes wt-pop-in{0%{transform:scale(.3); opacity:0}100%{transform:scale(1); opacity:1}}
 
@@ -396,7 +400,7 @@
         <p class="wt-usage">동그라미 내 숫자 단위는 <strong class="wt-usage-hi">세션, 세트, 단순 수행 유무</strong> 원하는 방식으로 사용하시면 됩니다.</p>
       </div>
       <div class="wt-counter">
-        <p class="wt-counter-sub"><span data-sessions>0</span>세션<span class="wt-counter-rest" data-rest-note></span></p>
+        <p class="wt-counter-sub"><span data-sessions>0</span>세션<span data-myo-total></span><span class="wt-counter-rest" data-rest-note></span></p>
       </div>
     </header>
 
@@ -416,6 +420,7 @@
     <footer class="wt-footer">
       <button class="wt-reset" data-reset>초기화</button>
       <label class="wt-maxbox">최대 <input class="wt-maxin" type="number" inputmode="numeric" min="1" max="20" data-max></label>
+      <button type="button" class="wt-week-btn wt-myo-toggle" data-myo-toggle aria-pressed="false" title="Myo-rep 입력 모드">M</button>
       <p class="wt-hint" data-hint></p>
     </footer>
   </div>
@@ -2120,12 +2125,12 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
     d.setDate(d.getDate()-(d.getDay()+6)%7); return ymdOf(d);
   }
   function validYmd(d){return typeof d==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&ymdOf(dateOf(d))===d;}
-  function inferWeek(p, fallback){
+  function inferWeek(p, fallback, config){
     if(validYmd(p.weekStart))return p.weekStart;
     const today=todoTodayDow();
     const future=(p.items||[]).some(ex=>{
       const a=p.grid&&p.grid[ex.key];
-      return Array.isArray(a)&&a.slice(WEEK_LEN+today+1).some(v=>Number(v)>0);
+      return Array.isArray(a)&&a.slice(WEEK_LEN+today+1).some(v=>toCell(v,config));
     });
     return future?shiftYmd(fallback,-7):fallback;
   }
@@ -2133,16 +2138,16 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
     if(!p)return {items:[],gridDates:{},restDates:{}};
     const legacy=!Array.isArray(p.items);
     const items=(legacy?(config?.legacyItems||[]):p.items).map(x=>({key:x.key,label:x.label}));
-    const ws=inferWeek(p,fallback), start=shiftYmd(ws,-7);
+    const ws=inferWeek(p,fallback,config), start=shiftYmd(ws,-7);
     const gridDates={},restDates={};
     items.forEach(ex=>{
       const old=p.gridDates&&p.gridDates[ex.key];
       const dates={};
-      if(isPlainObj(old))Object.keys(old).forEach(d=>{if(validYmd(d)&&toCount(old[d]))dates[d]=toCount(old[d]);});
+      if(isPlainObj(old))Object.keys(old).forEach(d=>{if(validYmd(d)&&toCell(old[d],config))dates[d]=toCell(old[d],config);});
       // 기존 버전과 호환되는 배열은 자기 weekStart 기준으로만 읽는다.
       const a=p.grid&&p.grid[ex.key];
       if(Array.isArray(a))for(let i=0;i<Math.min(legacy?7:14,a.length);i++){
-        const d=shiftYmd(start,i+(legacy?7:0)), n=toCount(a[i]);
+        const d=shiftYmd(start,i+(legacy?7:0)), n=toCell(a[i],config);
         if(n)dates[d]=n;else delete dates[d];
       }
       gridDates[ex.key]=dates;
@@ -2153,14 +2158,14 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
     }
     return {items,gridDates,restDates};
   }
-  function projectDated(p,ws=mondayOfNow()){
+  function projectDated(p,ws=mondayOfNow(),config){
     const items=p.items||[], gridDates={}, restDates={}, grid={};
     const physical=mondayForHour(0), lo=shiftYmd(physical,-14), hi=shiftYmd(physical,13);
     const start=shiftYmd(ws,-7), dates=Array.from({length:14},(_,i)=>shiftYmd(start,i));
     const keep=d=>validYmd(d)&&d>=lo&&d<=hi;
     items.forEach(ex=>{
       const kept={}, old=(p.gridDates||{})[ex.key]||{};
-      Object.keys(old).forEach(d=>{if(keep(d)&&toCount(old[d]))kept[d]=toCount(old[d]);});
+      Object.keys(old).forEach(d=>{if(keep(d)&&toCell(old[d],config))kept[d]=toCell(old[d],config);});
       gridDates[ex.key]=kept;grid[ex.key]=dates.map(d=>kept[d]||0);
     });
     Object.keys(p.restDates||{}).forEach(d=>{if(keep(d)&&p.restDates[d])restDates[d]=true;});
@@ -2168,10 +2173,10 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
   }
   function rollSaved(p,config,ws=mondayOfNow(),sourceWeek=ws){
     if(!p)return p;
-    return projectDated(toDated(p,config,sourceWeek),ws);
+    return projectDated(toDated(p,config,sourceWeek),ws,config);
   }
   function mergeSaved(b,m,t,config,ws=mondayOfNow()){
-    return projectDated(merge3(toDated(b,config),toDated(m,config),toDated(t,config)),ws);
+    return projectDated(merge3(toDated(b,config),toDated(m,config),toDated(t,config)),ws,config);
   }
   function weekRange(offsetWeeks,weekStart=mondayOfNow()){
     const a = dateOf(weekStart); a.setDate(a.getDate() + offsetWeeks * 7);
@@ -2185,6 +2190,7 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
     {
       cardId: "wt-card-workout",
       storageKey: "exercise-rotation-grid",
+      allowMyo: true,
       defaultItems: [],
       legacyItems: [
         { key: "pushup", label: "푸쉬업" },
@@ -2214,6 +2220,12 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
     if (!Number.isFinite(n)) return 0;
     return Math.min(20, Math.max(0, Math.round(n))); // 최대 설정 변경은 기존 기록을 자르지 않음
   }
+  // 숫자 기록은 그대로 유지. M은 Myo-rep 1블록, n+M은 일반 n세트와 Myo-rep 1블록.
+  function hasMyo(v) { return typeof v === "string" && /^(?:[0-9]+\+)?M$/.test(v); }
+  function regularCount(v) { return hasMyo(v) ? (v === "M" ? 0 : toCount(v.split("+")[0])) : toCount(v); }
+  function makeCell(n, myo) { n = toCount(n); return myo ? (n ? `${n}+M` : "M") : n; }
+  function toCell(v, config) { return config?.allowMyo ? makeCell(regularCount(v), hasMyo(v)) : toCount(v); }
+  function totalLabel(n, m) { return m ? (n ? `${n}+` : "") + (m === 1 ? "M" : `${m}M`) : String(n); }
   function uidKey() { return "it" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); }
 
   function initTracker(config) {
@@ -2232,6 +2244,13 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
     const resetBtn = card.querySelector("[data-reset]");
     const maxIn = card.querySelector("[data-max]");
     const hintEl = card.querySelector("[data-hint]");
+    const myoToggle = card.querySelector("[data-myo-toggle]");
+    let myoMode = false;
+    if (myoToggle) myoToggle.addEventListener("click", () => {
+      myoMode = !myoMode;
+      myoToggle.setAttribute("aria-pressed", String(myoMode));
+      syncMaxUI();
+    });
 
     // state.items: [{key,label}], state.grid: {key:[14]}, state.rest:[14]
     function blankGridFor(items) {
@@ -2298,10 +2317,13 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
 
     // ── 집계 ──
     function activeDays() { return state.rest.filter((r) => !r).length; }
-    function rowSessions(key) { let s = 0; for (let d = 0; d < NUM_DAYS; d++) if (!state.rest[d]) s += state.grid[key][d]; return s; }
-    function rowDoneDays(key) { let c = 0; for (let d = 0; d < NUM_DAYS; d++) if (!state.rest[d] && state.grid[key][d] > 0) c++; return c; }
-    function colSessions(d) { if (state.rest[d]) return 0; return state.items.reduce((s, ex) => s + state.grid[ex.key][d], 0); }
-    function colDoneItems(d) { if (state.rest[d]) return 0; return state.items.filter((ex) => state.grid[ex.key][d] > 0).length; }
+    function rowSessions(key) { let s = 0; for (let d = 0; d < NUM_DAYS; d++) if (!state.rest[d]) s += regularCount(state.grid[key][d]); return s; }
+    function rowDoneDays(key) { let c = 0; for (let d = 0; d < NUM_DAYS; d++) if (!state.rest[d] && !!state.grid[key][d]) c++; return c; }
+    function colSessions(d) { if (state.rest[d]) return 0; return state.items.reduce((s, ex) => s + regularCount(state.grid[ex.key][d]), 0); }
+    function colDoneItems(d) { if (state.rest[d]) return 0; return state.items.filter((ex) => !!state.grid[ex.key][d]).length; }
+    function rowMyo(key) { return state.grid[key].filter((v,d) => !state.rest[d] && hasMyo(v)).length; }
+    function colMyo(d) { return state.rest[d] ? 0 : state.items.filter(ex => hasMyo(state.grid[ex.key][d])).length; }
+    function totalMyo() { return state.items.reduce((s,ex) => s + rowMyo(ex.key), 0); }
     function totalSessions() { return state.items.reduce((s, ex) => s + rowSessions(ex.key), 0); }
     function filledCells() { return state.items.reduce((s, ex) => s + rowDoneDays(ex.key), 0); }
 
@@ -2350,24 +2372,33 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
     // ── 본문 칸 ──
     function paintCell(btn, pop) {
       const key = btn.dataset.key, d = Number(btn.dataset.day);
-      const n = state.grid[key][d], isRest = state.rest[d];
+      const value = state.grid[key][d], n = regularCount(value), myo = hasMyo(value), isRest = state.rest[d];
       const it = state.items.find((ex) => ex.key === key);
       const label = it ? it.label : key;
       btn.dataset.n = String(n);
+      btn.dataset.myo = String(myo);
       btn.classList.toggle("is-rest", isRest);
       btn.disabled = isRest;
       const val = btn.querySelector(".wt-stamp-val");
-      val.textContent = n > 0 ? String(n) : "";
-      if (pop && n > 0) { val.classList.remove("wt-pop"); void val.offsetWidth; val.classList.add("wt-pop"); }
-      btn.setAttribute("aria-label", `${label} ${d < WEEK_LEN ? "지난주 " : "이번주 "}${WEEKDAYS[d]}요일 ` + (isRest ? "쉬는날" : `${n}세션`));
+      val.textContent = value ? String(value) : "";
+      if (pop && value) { val.classList.remove("wt-pop"); void val.offsetWidth; val.classList.add("wt-pop"); }
+      btn.setAttribute("aria-label", `${label} ${d < WEEK_LEN ? "지난주 " : "이번주 "}${WEEKDAYS[d]}요일 ` + (isRest ? "쉬는날" : `${n}세션${myo ? " · Myo-rep 1블록" : ""}`));
     }
     function bump(btn, delta) {
       const key = btn.dataset.key, d = Number(btn.dataset.day);
       if (state.rest[d]) return;
-      let n = state.grid[key][d] + delta;
-      if (n > MAX_SESSIONS) n = 0;
-      if (n < 0) n = MAX_SESSIONS;
-      state.grid[key][d] = n;
+      const value = state.grid[key][d];
+      let n = regularCount(value), myo = hasMyo(value);
+      if (config.allowMyo && myoMode && delta > 0) {
+        myo = !myo;
+      } else if (config.allowMyo && myoMode && delta < 0) {
+        myo = false;
+      } else {
+        n += delta;
+        if (n > MAX_SESSIONS) n = 0;
+        if (n < 0) n = MAX_SESSIONS;
+      }
+      state.grid[key][d] = makeCell(n, myo);
       paintCell(btn, true); refreshTotals(); scheduleSave();
     }
 
@@ -2473,24 +2504,28 @@ setTimeout(restoreOnce,8000);   // 동기화가 너무 오래 걸리면 기다�
       state.items.forEach((ex) => {
         const el = bodyEl.querySelector(`[data-row-total="${ex.key}"]`);
         if (!el) return;
-        el.textContent = rowSessions(ex.key);
+        el.textContent = totalLabel(rowSessions(ex.key), rowMyo(ex.key));
         el.classList.toggle("is-full", active > 0 && rowDoneDays(ex.key) === active);
       });
       for (let d = 0; d < NUM_DAYS; d++) {
         const el = footRow.querySelector(`[data-col-total="${d}"]`);
         if (!el) continue;
         if (state.rest[d]) { el.textContent = "휴"; el.classList.remove("is-full"); el.classList.add("is-rest"); }
-        else { el.textContent = colSessions(d); el.classList.remove("is-rest"); el.classList.toggle("is-full", state.items.length > 0 && colDoneItems(d) === state.items.length); }
+        else { el.textContent = totalLabel(colSessions(d), colMyo(d)); el.classList.remove("is-rest"); el.classList.toggle("is-full", state.items.length > 0 && colDoneItems(d) === state.items.length); }
       }
       if (totalEl) totalEl.textContent = filledCells();
       if (denEl) denEl.textContent = `/ ${state.items.length * active}`;
       if (sessionsEl) sessionsEl.textContent = totalSessions();
+      const myoTotalEl = card.querySelector("[data-myo-total]");
+      if (myoTotalEl) myoTotalEl.textContent = totalMyo() ? ` · ${totalMyo() === 1 ? "M" : totalMyo() + "M"}` : "";
       if (restNoteEl) { const rc = NUM_DAYS - active; restNoteEl.textContent = rc > 0 ? ` · 휴 ${rc}일` : ""; }
     }
 
     function syncMaxUI() {
       if (maxIn && document.activeElement !== maxIn) maxIn.value = MAX_SESSIONS;
-      if (hintEl) hintEl.textContent = `칸을 누르면 1씩 (${MAX_SESSIONS} 다음은 0) · 날짜를 누르면 쉬는날 · 월요일이 되면 자동으로 다음 주로 넘어가요`;
+      if (hintEl) hintEl.textContent = config.allowMyo && myoMode
+        ? "M 입력 중 · 칸을 누르면 M 추가/해제 · 숫자는 그대로 유지 · M 버튼을 다시 누르면 일반 입력"
+        : `칸을 누르면 1씩 (${MAX_SESSIONS} 다음은 0)${config.allowMyo ? " · M 버튼으로 Myo-rep 입력" : ""} · 날짜를 누르면 쉬는날 · 월요일이 되면 자동으로 다음 주로 넘어가요`;
     }
     function render() { renderHead(); refreshHead(); renderBody(); renderFoot(); refreshTotals(); syncMaxUI(); }
 
